@@ -486,6 +486,11 @@ pub trait AdtDef<I: Interner>: Copy + Debug + Hash + Eq {
 #[rust_analyzer::prefer_underscore_import]
 pub trait ParamEnv<I: Interner>: Copy + Debug + Hash + Eq + TypeFoldable<I> {
     fn caller_bounds(self) -> CallerBoundsAccessor<I, impl Iterator<Item = Clause<I>>, NoClauses>;
+
+    fn empty() -> Self;
+
+    /// Only keeps the `ConstArgHasType` clauses.
+    fn only_const_arg_types(self, cx: I) -> Self;
 }
 
 #[rust_analyzer::prefer_underscore_import]

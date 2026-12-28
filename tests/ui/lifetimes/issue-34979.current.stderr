@@ -1,11 +1,11 @@
 error[E0283]: type annotations needed: cannot satisfy `&'a (): Foo`
-  --> $DIR/issue-34979.rs:6:13
+  --> $DIR/issue-34979.rs:13:13
    |
 LL |     &'a (): Foo,
    |             ^^^
    |
 note: multiple `impl`s and `where` clauses satisfying `&'a (): Foo` found
-  --> $DIR/issue-34979.rs:2:1
+  --> $DIR/issue-34979.rs:9:1
    |
 LL | impl<'a, T> Foo for &'a T {}
    | ^^^^^^^^^^^^^^^^^^^^^^^^^

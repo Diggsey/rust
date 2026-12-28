@@ -1122,6 +1122,17 @@ impl<'tcx> rustc_type_ir::inherent::ParamEnv<TyCtxt<'tcx>> for ParamEnv<'tcx> {
     ) -> CallerBoundsAccessor<TyCtxt<'tcx>, impl Iterator<Item = ty::Clause<'tcx>>, NoClauses> {
         self.caller_bounds()
     }
+
+    fn empty() -> Self {
+        ParamEnv::empty()
+    }
+
+    fn only_const_arg_types(self, tcx: TyCtxt<'tcx>) -> Self {
+        let caller_bounds = self.caller_bounds.iter().filter(|clause| {
+            matches!(clause.kind().skip_binder(), ClauseKind::ConstArgHasType(..))
+        });
+        ParamEnv { caller_bounds: tcx.mk_clauses_from_iter(caller_bounds) }
+    }
 }
 
 impl<'tcx> ParamEnv<'tcx> {

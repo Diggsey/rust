@@ -43,7 +43,7 @@ use crate::solve::{
     CanonicalResponse, Certainty, ExternalConstraintsData, FIXPOINT_STEP_LIMIT, Goal,
     GoalEvaluation, GoalSource, GoalStalledOn, GoalStalledOnOpaques, HasChanged, IsIdentity,
     MaybeCause, NestedNormalizationGoals, NoSolution, QueryInput, QueryResult, Response,
-    SucceededInErased, VisibleForLeakCheck, inspect,
+    SucceededInErased, VisibleForLeakCheck, has_no_inference_or_external_constraints, inspect,
 };
 
 pub mod fast_path;
@@ -821,6 +821,18 @@ where
         )
         .entered();
 
+        if self.trivially_holds_without_where_clauses(goal, &opaque_types, step_kind)? {
+            return Ok((
+                NestedNormalizationGoals::empty(),
+                GoalEvaluation {
+                    goal,
+                    certainty: Certainty::Yes,
+                    has_changed: HasChanged::No,
+                    stalled_on: None,
+                },
+            ));
+        }
+
         let (result, orig_values, canonical_goal, succeeded_in_erased) = 'retry_canonicalize: {
             let skip_erased_attempt = match typing_mode {
                 TypingMode::Reflection | TypingMode::Coherence => true,
@@ -969,6 +981,90 @@ where
             normalization_nested_goals,
             GoalEvaluation { goal, certainty, has_changed, stalled_on },
         ))
+    }
+
+    /// Tries to prove a trait goal without its where-clauses, so that the cached result
+    /// is shared between environments.
+    ///
+    /// This is limited to goals without inference variables, and to results without
+    /// constraints, as where-clauses can otherwise change how the goal holds.
+    fn trivially_holds_without_where_clauses(
+        &mut self,
+        goal: Goal<I, Predicate<I>>,
+        opaque_types: &[(OpaqueTypeKey<I>, I::Ty)],
+        step_kind: PathKind,
+    ) -> Result<bool, RerunNonErased> {
+        let typing_mode = self.typing_mode();
+        match typing_mode {
+            TypingMode::Coherence | TypingMode::Reflection => return Ok(false),
+            TypingMode::Typeck { .. }
+            | TypingMode::PostTypeckThroughBorrowck { .. }
+            | TypingMode::PostBorrowck { .. }
+            | TypingMode::PostAnalysis
+            | TypingMode::Codegen
+            | TypingMode::ErasedNotCoherence(MayBeErased) => {}
+        }
+
+        let predicate = goal.predicate;
+        let PredicateKind::Clause(ClauseKind::Trait(tr)) = predicate.kind().skip_binder() else {
+            return Ok(false);
+        };
+        if tr.polarity != ty::ClausePolarity::Positive
+            || matches!(tr.self_ty().kind(), ty::Param(_) | ty::Placeholder(_))
+            || predicate.has_non_region_infer()
+        {
+            return Ok(false);
+        }
+
+        // Proving `ConstArgHasType` for a const parameter requires its where-clause.
+        let param_env = if predicate.has_param() || predicate.has_placeholders() {
+            goal.param_env.only_const_arg_types(self.cx())
+        } else {
+            I::ParamEnv::empty()
+        };
+        if param_env == goal.param_env {
+            return Ok(false);
+        }
+        let goal = Goal { param_env, predicate };
+
+        let trivially_holds = |result: Result<CanonicalResponse<I>, NoSolution>| {
+            result.is_ok_and(|response| {
+                response.value.certainty == Certainty::Yes
+                    && has_no_inference_or_external_constraints(response)
+            })
+        };
+
+        let (_, canonical_goal) = Canonicalizer::canonicalize_goal(
+            self.delegate,
+            goal,
+            &[],
+            TypingMode::ErasedNotCoherence(MayBeErased),
+        );
+        let (result, accessed_opaques) = self.evaluate_in_search_graph(canonical_goal, step_kind);
+        match should_rerun_after_erased_canonicalization(
+            accessed_opaques,
+            typing_mode,
+            opaque_types,
+        ) {
+            RerunDecision::No => Ok(trivially_holds(result)),
+            RerunDecision::EagerlyPropagateToParent => {
+                let holds = trivially_holds(result);
+                if holds {
+                    self.opaque_accesses.update(accessed_opaques)?;
+                }
+                Ok(holds)
+            }
+            RerunDecision::Yes => {
+                let (_, canonical_goal) = Canonicalizer::canonicalize_goal(
+                    self.delegate,
+                    goal,
+                    opaque_types,
+                    typing_mode,
+                );
+                let (result, _) = self.evaluate_in_search_graph(canonical_goal, step_kind);
+                Ok(trivially_holds(result))
+            }
+        }
     }
 
     fn build_stalled_on(

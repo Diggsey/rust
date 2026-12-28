@@ -715,7 +715,6 @@ lifetimes/explicit-self-lifetime-mismatch.rs
 lifetimes/implicit-lifetime-in-assoc-type-projection.rs
 lifetimes/issue-105227.rs
 lifetimes/issue-105675.rs
-lifetimes/issue-34979.rs
 lifetimes/issue-79187-2.rs#old
 lifetimes/issue-79187.rs
 lifetimes/lifetime-doesnt-live-long-enough.rs
