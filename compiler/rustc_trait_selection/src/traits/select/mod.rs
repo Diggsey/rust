@@ -945,17 +945,17 @@ impl<'cx, 'tcx> SelectionContext<'cx, 'tcx> {
         mut obligation: PolyTraitObligation<'tcx>,
     ) -> Result<EvaluationResult, OverflowError> {
         debug_assert!(!self.typing_mode().is_coherence(), "old solver coherence");
-        if obligation.is_global()
-            && obligation
-                .param_env
-                .caller_bounds()
-                .all_clauses(self.tcx())
-                .iter()
-                .all(|bound| bound.has_param())
+        if obligation.predicate.is_global()
+            && obligation.param_env.caller_bounds().all_clauses(self.tcx()).iter().all(|bound| {
+                matches!(
+                    bound.skip_binder(),
+                    ty::ClauseKind::RegionOutlives(_) | ty::ClauseKind::TypeOutlives(_)
+                )
+            })
         {
-            // If a param env has no global bounds, global obligations do not
-            // depend on its particular value in order to work, so we can clear
-            // out the param env and get better caching.
+            // Outlives bounds are never candidates, so global obligations do not
+            // depend on a param env which only contains those. We can clear out
+            // the param env and get better caching.
             debug!("in global");
             obligation.param_env = ty::ParamEnv::empty();
         }
