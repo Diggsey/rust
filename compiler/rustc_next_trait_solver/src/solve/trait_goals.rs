@@ -1796,6 +1796,18 @@ where
     {
         let (candidates, failed_candidate_info) =
             self.assemble_and_evaluate_candidates(goal, AssembleCandidatesFrom::All)?;
+
+        // If there are multiple candidates, the goal may still hold if one of them overflows.
+        // Where-bounds and alias bounds can also hide other candidates.
+        self.search_graph.set_necessary_depth(match candidates.as_slice() {
+            [candidate]
+                if let CandidateSource::Impl(_) | CandidateSource::BuiltinImpl(_) =
+                    candidate.source =>
+            {
+                candidate.necessary_depth
+            }
+            _ => 0,
+        });
         self.merge_trait_candidates(goal.predicate.def_id(), candidates, failed_candidate_info)
             .map_err(Into::into)
     }

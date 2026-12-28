@@ -94,6 +94,19 @@ pub trait Delegate: Sized {
         input: <Self::Cx as Cx>::Input,
     ) -> <Self::Cx as Cx>::Result;
 
+    /// The result of evaluating a goal which is known to overflow, given its `result`
+    /// if there's enough depth. Returns `None` if we have to actually evaluate it.
+    fn known_overflow_result(
+        cx: Self::Cx,
+        input: <Self::Cx as Cx>::Input,
+        result: <Self::Cx as Cx>::Result,
+        constrains_infer_vars: bool,
+    ) -> Option<<Self::Cx as Cx>::Result>;
+    /// Whether the goal holds.
+    fn is_success(result: <Self::Cx as Cx>::Result) -> bool;
+    /// Whether the result constrains inference variables of the parent goal.
+    fn constrains_infer_vars(result: <Self::Cx as Cx>::Result) -> bool;
+
     const FIXPOINT_OVERFLOW_AMBIGUITY_KIND: <Self::Cx as Cx>::AmbiguityKind;
     fn fixpoint_overflow_result(
         cx: Self::Cx,
@@ -585,6 +598,8 @@ struct ProvisionalCacheEntry<X: Cx> {
 struct EvaluationResult<X: Cx> {
     encountered_overflow: bool,
     required_depth: RequiredDepth,
+    necessary_depth: usize,
+    constrains_infer_vars: bool,
     heads: CycleHeads,
     nested_goals: NestedGoals<X>,
     result: X::Result,
@@ -601,6 +616,8 @@ impl<X: Cx> EvaluationResult<X> {
             // Unlike `encountered_overflow`, we share `heads`, `required_depth`,
             // and `nested_goals` between evaluations.
             required_depth: final_entry.required_depth(),
+            necessary_depth: final_entry.necessary_depth,
+            constrains_infer_vars: final_entry.constrains_infer_vars,
             heads: final_entry.heads,
             nested_goals: final_entry.nested_goals,
             // We only care about the final result.
@@ -736,6 +753,36 @@ impl<D: Delegate<Cx = X>, X: Cx> SearchGraph<D> {
         stack.cycle_step_kinds(head).fold(step_kind_to_head, |curr, step| curr.extend(step))
     }
 
+    /// See the comment of `StackEntry::necessary_depth`. This has to be set
+    /// by the delegate as it depends on how nested goals impact the result.
+    pub fn necessary_depth(&self) -> usize {
+        self.stack.last().unwrap().necessary_depth
+    }
+
+    pub fn set_necessary_depth(&mut self, depth: usize) {
+        self.stack.last_mut().unwrap().necessary_depth = depth;
+    }
+
+    fn update_parent_necessary_depth(
+        &mut self,
+        lower_available_depth: LowerAvailableDepth,
+        necessary_depth: usize,
+        constrains_infer_vars: bool,
+        result: X::Result,
+    ) {
+        if let Some(parent) = self.stack.last_mut() {
+            parent.constrains_infer_vars |=
+                constrains_infer_vars || D::constrains_infer_vars(result);
+            if D::is_success(result) {
+                let necessary_depth = match lower_available_depth {
+                    LowerAvailableDepth::Yes => necessary_depth + 1,
+                    LowerAvailableDepth::No => necessary_depth,
+                };
+                parent.necessary_depth = parent.necessary_depth.max(necessary_depth);
+            }
+        }
+    }
+
     pub fn enter_single_candidate(&mut self) {
         let prev = self.stack.last_mut().unwrap().candidate_usages.replace(Default::default());
         debug_assert!(prev.is_none(), "existing candidate_usages: {prev:?}");
@@ -780,6 +827,8 @@ impl<D: Delegate<Cx = X>, X: Cx> SearchGraph<D> {
             encountered_overflow: false,
             usages: None,
             candidate_usages: None,
+            necessary_depth: 0,
+            constrains_infer_vars: false,
             nested_goals: Default::default(),
         });
         let evaluation_result = this.evaluate_goal_in_task(cx, input, inspect);
@@ -818,6 +867,8 @@ impl<D: Delegate<Cx = X>, X: Cx> SearchGraph<D> {
         if let Some(result) =
             self.lookup_provisional_cache(input, step_kind_from_parent, available_depth)
         {
+            // We don't track the necessary depth of goals in a cycle.
+            self.update_parent_necessary_depth(lower_available_depth, 0, true, result);
             return result;
         }
 
@@ -833,9 +884,13 @@ impl<D: Delegate<Cx = X>, X: Cx> SearchGraph<D> {
             self.lookup_global_cache_untracked(cx, input, step_kind_from_parent, available_depth)
                 .inspect(|expected| debug!(?expected, "validate cache entry"))
                 .map(|r| (scope, r))
-        } else if let Some(result) =
-            self.lookup_global_cache(cx, input, step_kind_from_parent, available_depth)
-        {
+        } else if let Some(result) = self.lookup_global_cache(
+            cx,
+            input,
+            step_kind_from_parent,
+            lower_available_depth,
+            available_depth,
+        ) {
             return result;
         } else {
             None
@@ -849,6 +904,14 @@ impl<D: Delegate<Cx = X>, X: Cx> SearchGraph<D> {
             self.check_cycle_on_stack(cx, input, step_kind_from_parent, available_depth)
         {
             debug_assert!(validate_cache.is_none(), "global cache and cycle on stack: {input:?}");
+            self.update_parent_necessary_depth(lower_available_depth, 0, false, result);
+            return result;
+        }
+
+        if D::inspect_is_noop(inspect)
+            && let Some(result) =
+                self.lookup_known_overflow(cx, input, step_kind_from_parent, available_depth)
+        {
             return result;
         }
 
@@ -863,6 +926,8 @@ impl<D: Delegate<Cx = X>, X: Cx> SearchGraph<D> {
             encountered_overflow: false,
             usages: None,
             candidate_usages: None,
+            necessary_depth: 0,
+            constrains_infer_vars: false,
             nested_goals: Default::default(),
         });
 
@@ -886,6 +951,12 @@ impl<D: Delegate<Cx = X>, X: Cx> SearchGraph<D> {
             available_depth - evaluation_result.required_depth,
         );
         let result = evaluation_result.result;
+        self.update_parent_necessary_depth(
+            lower_available_depth,
+            evaluation_result.necessary_depth,
+            evaluation_result.constrains_infer_vars,
+            result,
+        );
 
         // We're now done with this goal. We only add the root of cycles to the global cache.
         // In case this goal is involved in a larger cycle add it to the provisional cache.
@@ -906,6 +977,8 @@ impl<D: Delegate<Cx = X>, X: Cx> SearchGraph<D> {
                 heads,
                 nested_goals: _,
                 result,
+                necessary_depth: _,
+                constrains_infer_vars: _,
             } = evaluation_result;
             let path_from_head = Self::cycle_path_kind(
                 &self.stack,
@@ -1290,13 +1363,20 @@ impl<D: Delegate<Cx = X>, X: Cx> SearchGraph<D, X> {
         cx: X,
         input: X::Input,
         step_kind_from_parent: PathKind,
+        lower_available_depth: LowerAvailableDepth,
         available_depth: AvailableDepth,
     ) -> Option<X::Result> {
         cx.with_global_cache(|cache| {
-            let CacheData { result, required_depth, encountered_overflow, nested_goals } = cache
-                .get(cx, input, available_depth, |nested_goals| {
-                    self.candidate_is_applicable(step_kind_from_parent, nested_goals)
-                })?;
+            let CacheData {
+                result,
+                required_depth,
+                encountered_overflow,
+                nested_goals,
+                necessary_depth,
+                constrains_infer_vars,
+            } = cache.get(cx, input, available_depth, |nested_goals| {
+                self.candidate_is_applicable(step_kind_from_parent, nested_goals)
+            })?;
 
             // We don't move cycle participants to the global cache, so the
             // cycle heads are always empty.
@@ -1310,7 +1390,51 @@ impl<D: Delegate<Cx = X>, X: Cx> SearchGraph<D, X> {
                 available_depth - required_depth,
             );
 
+            self.update_parent_necessary_depth(
+                lower_available_depth,
+                necessary_depth,
+                constrains_infer_vars,
+                result,
+            );
+
             debug!(?required_depth, "global cache hit");
+            Some(result)
+        })
+    }
+
+    /// If we've previously evaluated a goal without overflow, we may know that it's
+    /// going to overflow with less depth. This avoids having to reevaluate it for each
+    /// `available_depth`, which is slow and results in very large global cache entries.
+    fn lookup_known_overflow(
+        &mut self,
+        cx: X,
+        input: X::Input,
+        step_kind_from_parent: PathKind,
+        available_depth: AvailableDepth,
+    ) -> Option<X::Result> {
+        cx.with_global_cache(|cache| {
+            let CacheData { result, nested_goals, constrains_infer_vars, .. } = cache
+                .get_known_overflow(cx, input, available_depth, |nested_goals| {
+                    self.candidate_is_applicable(step_kind_from_parent, nested_goals)
+                })?;
+            let result = D::known_overflow_result(cx, input, result, constrains_infer_vars)?;
+            Self::update_parent_goal(
+                &mut self.stack,
+                step_kind_from_parent,
+                iter::empty(),
+                true,
+                UpdateParentGoalCtxt::Ordinary { nested_goals },
+                AvailableDepth(0),
+            );
+            // Goals which encounter overflow have to track all their nested goals. The
+            // cache entry only does so for goals involved in a cycle. This should be
+            // enough, as cycles aren't hidden by overflow if evaluating it did not overflow.
+            if let Some(parent) = self.stack.last_mut() {
+                parent.nested_goals.insert(input, step_kind_from_parent.into());
+                parent.nested_goals.insert(parent.input, PathsToNested::EMPTY);
+            }
+
+            debug!(?available_depth, "known to overflow");
             Some(result)
         })
     }
@@ -1475,6 +1599,8 @@ impl<D: Delegate<Cx = X>, X: Cx> SearchGraph<D, X> {
                 min_reached_available_depth: stack_entry.min_reached_available_depth,
                 heads: stack_entry.heads,
                 nested_goals: stack_entry.nested_goals,
+                constrains_infer_vars: stack_entry.constrains_infer_vars,
+                necessary_depth: 0,
                 // We reset these two fields when rerunning this goal. We could
                 // keep `encountered_overflow` as it's only used as a performance
                 // optimization. However, given that the proof tree will likely look

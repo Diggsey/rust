@@ -34,20 +34,22 @@ where
     pub(in crate::solve) fn enter_single_candidate(
         self,
         f: impl FnOnce(&mut EvalCtxt<'_, D>) -> Result<T, NoSolutionOrRerunNonErased>,
-    ) -> (Result<T, NoSolutionOrRerunNonErased>, CandidateHeadUsages) {
+    ) -> (Result<T, NoSolutionOrRerunNonErased>, CandidateHeadUsages, usize) {
         let mut candidate_usages = CandidateHeadUsages::default();
+        let mut necessary_depth = 0;
 
         if let Err(e) = self.ecx.opaque_accesses.should_bail() {
-            return (Err(e.into()), candidate_usages);
+            return (Err(e.into()), candidate_usages, necessary_depth);
         }
 
         self.ecx.search_graph.enter_single_candidate();
         let result = self.enter(|ecx| {
             let result = f(ecx);
             candidate_usages = ecx.search_graph.finish_single_candidate();
+            necessary_depth = ecx.search_graph.necessary_depth();
             result
         });
-        (result, candidate_usages)
+        (result, candidate_usages, necessary_depth)
     }
 
     pub(in crate::solve) fn enter(
@@ -74,6 +76,10 @@ where
 
         outer.opaque_accesses.should_bail()?;
 
+        // The result of the current goal may not depend on what happens in this probe.
+        let outer_necessary_depth = outer.search_graph.necessary_depth();
+        outer.search_graph.set_necessary_depth(0);
+
         let delegate = outer.delegate;
         let mut nested = EvalCtxt {
             delegate,
@@ -95,6 +101,7 @@ where
             r
         });
 
+        nested.search_graph.set_necessary_depth(outer_necessary_depth);
         outer.opaque_accesses.update(nested.opaque_accesses)?;
 
         // Unwrap is unreachable, we would have returned on the line above.
@@ -130,8 +137,8 @@ where
         self,
         f: impl FnOnce(&mut EvalCtxt<'_, D>) -> Result<CanonicalResponse<I>, NoSolutionOrRerunNonErased>,
     ) -> Result<Candidate<I>, NoSolutionOrRerunNonErased> {
-        let (result, head_usages) = self.cx.enter_single_candidate(f);
-        Ok(Candidate { source: self.source, result: result?, head_usages })
+        let (result, head_usages, necessary_depth) = self.cx.enter_single_candidate(f);
+        Ok(Candidate { source: self.source, result: result?, head_usages, necessary_depth })
     }
 }
 

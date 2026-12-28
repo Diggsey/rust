@@ -2,12 +2,16 @@ use std::marker::PhantomData;
 
 use rustc_type_ir::Interner;
 use rustc_type_ir::search_graph::{self, PathKind};
-use rustc_type_ir::solve::{AccessedOpaques, Certainty, NoSolution, QueryResult, RerunResultExt};
+use rustc_type_ir::solve::{
+    AccessedOpaques, Certainty, NoSolution, QueryResult, RerunCondition, RerunReason,
+    RerunResultExt,
+};
 
 use crate::canonical::response_no_constraints_raw;
 use crate::delegate::SolverDelegate;
 use crate::solve::{
-    EvalCtxt, FIXPOINT_STEP_LIMIT, has_no_inference_or_external_constraints, inspect,
+    EvalCtxt, FIXPOINT_STEP_LIMIT, has_no_inference_or_external_constraints,
+    has_only_region_constraints, inspect,
 };
 
 /// This type is never constructed. We only use it to implement `search_graph::Delegate`
@@ -90,6 +94,37 @@ where
 
     fn stack_overflow_result(cx: I, input: I::CanonicalInput) -> (QueryResult<I>, AccessedOpaques) {
         response_no_constraints(cx, input, Certainty::overflow(true))
+    }
+
+    fn known_overflow_result(
+        cx: I,
+        input: I::CanonicalInput,
+        result: (QueryResult<I>, AccessedOpaques),
+        constrains_infer_vars: bool,
+    ) -> Option<(QueryResult<I>, AccessedOpaques)> {
+        if !Self::is_success(result) || result.1 != AccessedOpaques::default() {
+            return None;
+        }
+
+        let (result, mut accessed_opaques) = Self::stack_overflow_result(cx, input);
+        // If normalization overflows, we may encounter goals whose self type is an
+        // inference variable. We don't know whether that would happen here, so always
+        // rerun the goal in that case. This can't change the result if it's unnecessary.
+        if constrains_infer_vars && input.typing_mode.0.is_erased_not_coherence() {
+            accessed_opaques = AccessedOpaques {
+                reason: Some(RerunReason::SelfTyInfer),
+                rerun: RerunCondition::AnyOpaqueHasInferAsHidden,
+            };
+        }
+        Some((result, accessed_opaques))
+    }
+
+    fn is_success((result, _): (QueryResult<I>, AccessedOpaques)) -> bool {
+        result.is_ok_and(|response| response.value.certainty == Certainty::Yes)
+    }
+
+    fn constrains_infer_vars((result, _): (QueryResult<I>, AccessedOpaques)) -> bool {
+        result.is_ok_and(|response| !has_only_region_constraints(response))
     }
 
     const FIXPOINT_OVERFLOW_AMBIGUITY_KIND: Certainty = Certainty::overflow(false);

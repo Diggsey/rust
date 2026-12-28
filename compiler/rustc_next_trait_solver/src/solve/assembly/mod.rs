@@ -42,6 +42,8 @@ pub(super) struct Candidate<I: Interner> {
     pub(super) source: CandidateSource<I>,
     pub(super) result: CanonicalResponse<I>,
     pub(super) head_usages: CandidateHeadUsages,
+    /// With less available depth than this, evaluating the candidate always overflows.
+    pub(super) necessary_depth: usize,
 }
 
 /// Methods used to assemble candidates for either trait or projection goals.
@@ -191,7 +193,7 @@ where
         // in `probe` even if the candidate does not apply before we get there. We handle this
         // by using a `Cell` here. We only ever write into it inside of `match_assumption`.
         let source = Cell::new(CandidateSource::ParamEnv(ParamEnvSource::Global));
-        let (result, head_usages) = ecx
+        let (result, head_usages, necessary_depth) = ecx
             .probe(|result: &QueryResult<I>| inspect::ProbeKind::TraitCandidate {
                 source: source.get(),
                 result: *result,
@@ -212,7 +214,9 @@ where
             });
 
         Ok(match result.map_err_to_rerun()? {
-            Ok(result) => Ok(Candidate { source: source.get(), result, head_usages }),
+            Ok(result) => {
+                Ok(Candidate { source: source.get(), result, head_usages, necessary_depth })
+            }
             Err(NoSolution) => Err(head_usages),
         })
     }
@@ -878,6 +882,7 @@ where
                         source: CandidateSource::AliasBound(consider_self_bounds),
                         result,
                         head_usages: CandidateHeadUsages::default(),
+                        necessary_depth: 0,
                     });
                 }
                 return Ok(());

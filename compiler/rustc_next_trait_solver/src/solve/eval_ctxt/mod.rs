@@ -1071,7 +1071,11 @@ where
                     panic!("ConstEquate should not be emitted when `-Znext-solver` is active")
                 }
                 ty::PredicateKind::SelectAssocCandidate(predicate) => {
-                    ecx.compute_select_assoc_candidate_goal(Goal { param_env, predicate })?
+                    let result =
+                        ecx.compute_select_assoc_candidate_goal(Goal { param_env, predicate })?;
+                    // If a nested goal overflows, we return it to the caller instead.
+                    ecx.search_graph.set_necessary_depth(0);
+                    result
                 }
                 ty::PredicateKind::Ambiguous => {
                     ecx.evaluate_added_goals_and_make_canonical_response(Certainty::AMBIGUOUS)?

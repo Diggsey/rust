@@ -6,6 +6,8 @@ use crate::search_graph::EvaluationResult;
 
 struct Success<X: Cx> {
     required_depth: RequiredDepth,
+    necessary_depth: usize,
+    constrains_infer_vars: bool,
     nested_goals: NestedGoals<X>,
     result: X::Tracked<X::Result>,
 }
@@ -32,6 +34,8 @@ pub(super) struct CacheData<'a, X: Cx> {
     pub(super) required_depth: RequiredDepth,
     pub(super) encountered_overflow: bool,
     pub(super) nested_goals: &'a NestedGoals<X>,
+    pub(super) necessary_depth: usize,
+    pub(super) constrains_infer_vars: bool,
 }
 #[derive_where(Default; X: Cx)]
 pub struct GlobalCache<X: Cx> {
@@ -52,8 +56,15 @@ impl<X: Cx> GlobalCache<X> {
         evaluation_result: EvaluationResult<X>,
         dep_node: X::DepNodeIndex,
     ) {
-        let EvaluationResult { encountered_overflow, required_depth, heads, nested_goals, result } =
-            evaluation_result;
+        let EvaluationResult {
+            encountered_overflow,
+            required_depth,
+            necessary_depth,
+            constrains_infer_vars,
+            heads,
+            nested_goals,
+            result,
+        } = evaluation_result;
         debug_assert!(heads.is_empty());
         let result = cx.mk_tracked(result, dep_node);
         let entry = self.map.entry(input).or_default();
@@ -65,11 +76,50 @@ impl<X: Cx> GlobalCache<X> {
                 assert_eq!(cx.get_tracked(&prev.result), evaluation_result.result);
             }
         } else {
-            let prev = entry.success.replace(Success { required_depth, nested_goals, result });
+            let prev = entry.success.replace(Success {
+                required_depth,
+                necessary_depth,
+                constrains_infer_vars,
+                nested_goals,
+                result,
+            });
             if let Some(prev) = &prev {
                 cx.assert_evaluation_is_concurrent();
                 assert_eq!(cx.get_tracked(&prev.result), evaluation_result.result, "{input:?}");
             }
+        }
+    }
+
+    /// Whether a previous evaluation without overflow shows that evaluating this
+    /// goal with the given depth would overflow.
+    ///
+    /// The returned result is the one of that previous evaluation.
+    pub(super) fn get_known_overflow<'a>(
+        &'a self,
+        cx: X,
+        input: X::Input,
+        available_depth: AvailableDepth,
+        candidate_is_applicable: impl FnOnce(&NestedGoals<X>) -> bool,
+    ) -> Option<CacheData<'a, X>> {
+        let entry = self.map.get(&input)?;
+        let &Success {
+            required_depth,
+            necessary_depth,
+            constrains_infer_vars,
+            ref nested_goals,
+            ref result,
+        } = entry.success.as_ref()?;
+        if available_depth.0 < necessary_depth && candidate_is_applicable(nested_goals) {
+            Some(CacheData {
+                result: cx.get_tracked(result),
+                required_depth,
+                encountered_overflow: false,
+                nested_goals,
+                necessary_depth,
+                constrains_infer_vars,
+            })
+        } else {
+            None
         }
     }
 
@@ -85,7 +135,13 @@ impl<X: Cx> GlobalCache<X> {
         mut candidate_is_applicable: impl FnMut(&NestedGoals<X>) -> bool,
     ) -> Option<CacheData<'a, X>> {
         let entry = self.map.get(&input)?;
-        if let Some(Success { required_depth, ref nested_goals, ref result }) = entry.success
+        if let Some(Success {
+            required_depth,
+            necessary_depth,
+            constrains_infer_vars,
+            ref nested_goals,
+            ref result,
+        }) = entry.success
             && available_depth.cache_entry_is_applicable(required_depth)
             && candidate_is_applicable(nested_goals)
         {
@@ -93,6 +149,8 @@ impl<X: Cx> GlobalCache<X> {
                 result: cx.get_tracked(&result),
                 required_depth,
                 encountered_overflow: false,
+                necessary_depth,
+                constrains_infer_vars,
                 nested_goals,
             });
         }
@@ -106,6 +164,9 @@ impl<X: Cx> GlobalCache<X> {
                 result: cx.get_tracked(result),
                 required_depth: additional_depth,
                 encountered_overflow: true,
+                // These are only used when evaluating a goal does not overflow.
+                necessary_depth: 0,
+                constrains_infer_vars: true,
                 nested_goals,
             });
         }

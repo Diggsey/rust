@@ -55,6 +55,14 @@ pub(super) struct StackEntry<X: Cx> {
     /// then ends up ignored, we manually remove its usages from `usages` and `heads`.
     pub candidate_usages: Option<CandidateHeadUsages>,
 
+    /// Evaluating this goal with less available depth always overflows. This is only
+    /// a lower bound, unlike the required depth, which also considers nested goals
+    /// the result does not depend on.
+    pub necessary_depth: usize,
+
+    /// Whether the result of any transitively nested goal constrains inference variables.
+    pub constrains_infer_vars: bool,
+
     /// The nested goals of this goal, see the doc comment of the type.
     pub nested_goals: NestedGoals<X>,
 }
