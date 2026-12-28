@@ -29,7 +29,11 @@ impl<'tcx> rustc_type_ir::InferCtxtLike for InferCtxt<'tcx> {
     }
 
     fn enable_next_solver_overflow_fcw(&self) -> bool {
-        self.enable_next_solver_overflow_fcw.get()
+        self.enable_next_solver_overflow_fcw && self.overflow_fcw_proof_tree_limit.get().is_none()
+    }
+
+    fn overflow_fcw_proof_tree_limit(&self) -> Option<usize> {
+        self.overflow_fcw_proof_tree_limit.get()
     }
 
     fn disable_trait_solver_fast_paths(&self) -> bool {

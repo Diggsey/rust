@@ -86,7 +86,8 @@ impl<'tcx> InferCtxt<'tcx> {
                 .placeholder_assumptions_for_next_solver
                 .clone(),
             next_trait_solver: self.next_trait_solver,
-            enable_next_solver_overflow_fcw: self.enable_next_solver_overflow_fcw.clone(),
+            enable_next_solver_overflow_fcw: self.enable_next_solver_overflow_fcw,
+            overflow_fcw_proof_tree_limit: self.overflow_fcw_proof_tree_limit.clone(),
             obligation_inspector: self.obligation_inspector.clone(),
         }
     }
@@ -116,7 +117,8 @@ impl<'tcx> InferCtxt<'tcx> {
                 .placeholder_assumptions_for_next_solver
                 .clone(),
             next_trait_solver: self.next_trait_solver,
-            enable_next_solver_overflow_fcw: self.enable_next_solver_overflow_fcw.clone(),
+            enable_next_solver_overflow_fcw: self.enable_next_solver_overflow_fcw,
+            overflow_fcw_proof_tree_limit: self.overflow_fcw_proof_tree_limit.clone(),
             obligation_inspector: self.obligation_inspector.clone(),
         };
         forked.inner.borrow_mut().projection_cache().clear();

@@ -553,9 +553,19 @@ impl<'tcx> rustc_next_trait_solver::delegate::SolverDelegate for SolverDelegate<
                     };
                 let mut visitor = OverflowedGoalChain { span, predicates: vec![], recursion_limit };
 
-                let _ = self.with_disabled_next_solver_overflow_fcw(|| {
-                    self.visit_proof_tree(goal, &mut visitor)
-                });
+                // The goal overflows with the ordinary limit, which is slow to evaluate.
+                // Only use it if the doubled limit does not result in a useful chain,
+                // e.g. because the goal does not hold.
+                let limit = tcx.recursion_limit().0;
+                for limit in [limit * 2, limit] {
+                    visitor.predicates.clear();
+                    let _ = self.with_overflow_fcw_proof_tree_limit(limit, || {
+                        self.visit_proof_tree(goal, &mut visitor)
+                    });
+                    if visitor.predicates.len() > 1 {
+                        break;
+                    }
+                }
 
                 let pred = self.tcx.short_string(goal.predicate, diag.long_ty_path());
                 diag.primary_message(format!("overflow evaluating the requirement `{pred}`"));

@@ -346,7 +346,11 @@ pub struct InferCtxt<'tcx> {
     /// already used by default in some places so we know they won't have
     /// additional breakages. We also don't want spurious result in coherence
     /// checking so we disable the FCW there as well.
-    enable_next_solver_overflow_fcw: Cell<bool>,
+    enable_next_solver_overflow_fcw: bool,
+
+    /// The recursion limit to use for proof trees while emitting the
+    /// `recursion_depth_exceeding_limit` FCW.
+    overflow_fcw_proof_tree_limit: Cell<Option<usize>>,
 
     pub obligation_inspector: Cell<Option<ObligationInspector<'tcx>>>,
 }
@@ -690,7 +694,8 @@ impl<'tcx> InferCtxtBuilder<'tcx> {
             universe: Cell::new(ty::UniverseIndex::ROOT),
             placeholder_assumptions_for_next_solver: RefCell::new(Default::default()),
             next_trait_solver,
-            enable_next_solver_overflow_fcw: Cell::new(enable_next_solver_overflow_fcw),
+            enable_next_solver_overflow_fcw,
+            overflow_fcw_proof_tree_limit: Cell::new(None),
             obligation_inspector: Cell::new(None),
         }
     }
@@ -1665,13 +1670,10 @@ impl<'tcx> InferCtxt<'tcx> {
 
     /// We need to disable the fcw if we're already in a fcw emitting to avoid
     /// indefinite triggering.
-    pub fn with_disabled_next_solver_overflow_fcw<F, R>(&self, mut f: F) -> R
-    where
-        F: FnMut() -> R,
-    {
-        let prev = self.enable_next_solver_overflow_fcw.replace(false);
+    pub fn with_overflow_fcw_proof_tree_limit<R>(&self, limit: usize, f: impl FnOnce() -> R) -> R {
+        let prev = self.overflow_fcw_proof_tree_limit.replace(Some(limit));
         let ret = f();
-        self.enable_next_solver_overflow_fcw.set(prev);
+        self.overflow_fcw_proof_tree_limit.set(prev);
         ret
     }
 

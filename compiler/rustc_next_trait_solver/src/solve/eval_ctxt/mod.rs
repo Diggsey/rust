@@ -314,8 +314,9 @@ where
         goal: Goal<I, Predicate<I>>,
         span: I::Span,
     ) -> (Result<NestedNormalizationGoals<I>, NoSolution>, inspect::GoalEvaluation<I>) {
-        let mut result =
-            evaluate_root_goal_for_proof_tree(self, goal, span, self.cx().recursion_limit());
+        let recursion_limit =
+            self.overflow_fcw_proof_tree_limit().unwrap_or(self.cx().recursion_limit());
+        let mut result = evaluate_root_goal_for_proof_tree(self, goal, span, recursion_limit);
         maybe_evaluate_root_goal_for_proof_tree_with_higher_recursion_limit(
             self,
             goal,
