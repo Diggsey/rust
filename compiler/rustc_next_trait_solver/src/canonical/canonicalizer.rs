@@ -157,6 +157,9 @@ impl<'a, D: SolverDelegate<Interner = I>, I: Interner> Canonicalizer<'a, D, I> {
         // track the universe of type and const inference variables so these must not be
         // globally cached. We don't rely on any additional information when canonicalizing
         // placeholders.
+        //
+        // We also drop outlives clauses. The solver never reads them, as outlives goals only
+        // register region constraints, so keeping them would needlessly split the cache.
         let (param_env, param_env_var_kinds) = if !param_env.has_type_flags(NEEDS_CANONICAL) {
             (param_env, None)
         } else if !param_env.has_non_region_infer() {
@@ -165,7 +168,9 @@ impl<'a, D: SolverDelegate<Interner = I>, I: Interner> Canonicalizer<'a, D, I> {
                     // Cache miss. Do `env` canonicalization, make the interned (i.e., uniquely
                     // identified) canonicalized variable kind list so it can also be cached, and
                     // fill in the cache entry.
-                    let param_env = param_env.fold_with(&mut canonicalizer);
+                    let param_env = param_env
+                        .without_outlives_clauses(delegate.cx())
+                        .fold_with(&mut canonicalizer);
                     let var_kinds =
                         delegate.cx().mk_canonical_var_kinds(&canonicalizer.state.var_kinds);
                     e.insert(CanonicalParamEnvCacheEntry {
@@ -187,6 +192,7 @@ impl<'a, D: SolverDelegate<Interner = I>, I: Interner> Canonicalizer<'a, D, I> {
             })
         } else {
             // Do `env` canonicalization.
+            let param_env = param_env.without_outlives_clauses(delegate.cx());
             (param_env.fold_with(&mut canonicalizer), None)
         };
 

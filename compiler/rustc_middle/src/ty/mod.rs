@@ -1122,6 +1122,22 @@ impl<'tcx> rustc_type_ir::inherent::ParamEnv<TyCtxt<'tcx>> for ParamEnv<'tcx> {
     ) -> CallerBoundsAccessor<TyCtxt<'tcx>, impl Iterator<Item = ty::Clause<'tcx>>, NoClauses> {
         self.caller_bounds()
     }
+
+    fn without_outlives_clauses(self, tcx: TyCtxt<'tcx>) -> Self {
+        let is_outlives = |clause: Clause<'tcx>| {
+            matches!(
+                clause.kind().skip_binder(),
+                ClauseKind::RegionOutlives(_) | ClauseKind::TypeOutlives(_)
+            )
+        };
+
+        if !self.caller_bounds.iter().any(is_outlives) {
+            return self;
+        }
+
+        let caller_bounds = self.caller_bounds.iter().filter(|&clause| !is_outlives(clause));
+        ParamEnv { caller_bounds: tcx.mk_clauses_from_iter(caller_bounds) }
+    }
 }
 
 impl<'tcx> ParamEnv<'tcx> {
