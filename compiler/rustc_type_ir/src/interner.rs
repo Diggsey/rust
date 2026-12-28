@@ -394,6 +394,16 @@ pub trait Interner:
         def_id: Self::CoroutineId,
     ) -> ty::EarlyBinder<Self, ty::Binder<Self, ty::CoroutineWitnessTypes<Self>>>;
 
+    /// Clauses which are sufficient, but not necessary, for the witness of the given coroutine
+    /// to implement an auto trait. Returns `None` if these aren't known or if computing them
+    /// relies on the hidden types of `defining_scope`.
+    fn coroutine_auto_trait_clauses(
+        self,
+        def_id: Self::CoroutineId,
+        trait_def_id: Self::TraitId,
+        defining_scope: Self::LocalDefIds,
+    ) -> Option<ty::EarlyBinder<Self, impl IntoIterator<Item = ty::Clause<Self>>>>;
+
     fn fn_sig(
         self,
         def_id: Self::FunctionId,

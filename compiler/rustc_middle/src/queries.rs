@@ -1028,6 +1028,31 @@ rustc_queries! {
         desc { "looking up the hidden types stored across await points in a coroutine" }
     }
 
+    /// The clauses which have to hold for the types stored across await points in a coroutine
+    /// to implement an auto trait, without looking into opaque types and other coroutines.
+    /// Its regions are erased.
+    query coroutine_own_auto_trait_clauses(
+        key: (DefId, DefId)
+    ) -> Option<ty::Clauses<'tcx>> {
+        desc { "simplifying `{}` for the types held by a coroutine", tcx.def_path_str(key.1) }
+    }
+
+    /// Whether a clause which doesn't mention any generic parameters holds everywhere.
+    query clause_holds_globally(key: ty::Clause<'tcx>) -> bool {
+        desc { "checking whether `{}` holds", key }
+    }
+
+    /// Clauses in terms of the generics of a coroutine which are sufficient for the types stored
+    /// across its await points to implement an auto trait. These are not strictly necessary,
+    /// so failing to prove them does not mean that the trait isn't implemented.
+    ///
+    /// Returns `None` if we'd have to look into one of the given opaque types or coroutines.
+    query coroutine_auto_trait_clauses(
+        key: (DefId, DefId, &'tcx ty::List<LocalDefId>)
+    ) -> Option<ty::Clauses<'tcx>> {
+        desc { "computing when the types held by a coroutine implement `{}`", tcx.def_path_str(key.1) }
+    }
+
     /// Gets a map with the variances of every item in the local crate.
     ///
     /// <div class="warning">

@@ -379,6 +379,16 @@ impl<'tcx> Interner for TyCtxt<'tcx> {
         self.coroutine_hidden_types(def_id)
     }
 
+    fn coroutine_auto_trait_clauses(
+        self,
+        def_id: DefId,
+        trait_def_id: DefId,
+        defining_scope: &'tcx ty::List<LocalDefId>,
+    ) -> Option<ty::EarlyBinder<'tcx, impl IntoIterator<Item = ty::Clause<'tcx>>>> {
+        self.coroutine_auto_trait_clauses((def_id, trait_def_id, defining_scope))
+            .map(|clauses| ty::EarlyBinder::bind_iter(clauses.iter()))
+    }
+
     fn fn_sig(self, def_id: DefId) -> ty::EarlyBinder<'tcx, ty::PolyFnSig<'tcx>> {
         self.fn_sig(def_id)
     }

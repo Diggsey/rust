@@ -27,7 +27,7 @@ use crate::solve::inspect::ProbeKind;
 use crate::solve::{
     BuiltinImplSource, CandidateSource, Certainty, EvalCtxt, Goal, GoalSource, MaybeCause,
     NoSolution, ParamEnvSource, StalledOnCoroutines, flatten_answer_tree,
-    has_only_region_constraints,
+    has_no_inference_or_external_constraints, has_only_region_constraints,
 };
 
 impl<D, I> assembly::GoalKind<D> for TraitClause<I>
@@ -239,6 +239,10 @@ where
         // We need to make sure to stall any coroutines we are inferring to avoid query cycles.
         if let Some(cand) = ecx.try_stall_coroutine(goal.predicate.self_ty()) {
             return cand;
+        }
+
+        if let Some(candidate) = ecx.consider_coroutine_auto_trait_clauses(goal)? {
+            return Ok(candidate);
         }
 
         ecx.probe_and_evaluate_goal_for_constituent_tys(
@@ -1798,6 +1802,75 @@ where
             self.assemble_and_evaluate_candidates(goal, AssembleCandidatesFrom::All)?;
         self.merge_trait_candidates(goal.predicate.def_id(), candidates, failed_candidate_info)
             .map_err(Into::into)
+    }
+
+    /// Coroutines may be deeply nested, so we avoid looking at everything they hold for each
+    /// use and instead compute what's required for them to implement an auto trait only once.
+    ///
+    /// We only use this to prove that the trait is implemented and otherwise fall back to
+    /// looking at the constituent types.
+    fn consider_coroutine_auto_trait_clauses(
+        &mut self,
+        goal: Goal<I, TraitClause<I>>,
+    ) -> Result<Option<Candidate<I>>, RerunNonErased> {
+        let cx = self.cx();
+        let ty::CoroutineWitness(def_id, args) = goal.predicate.self_ty().kind() else {
+            return Ok(None);
+        };
+
+        // Coroutines rarely implement `Freeze`, so this would only be wasted effort.
+        if cx.is_trait_lang_item(goal.predicate.def_id(), SolverTraitLangItem::Freeze) {
+            return Ok(None);
+        }
+
+        // Proof trees should contain the types which are actually held by the coroutine.
+        if !self.inspect.is_noop() || cx.assumptions_on_binders_any() {
+            return Ok(None);
+        }
+
+        let defining_scope = match self.typing_mode() {
+            TypingMode::Coherence => return Ok(None),
+            TypingMode::Typeck { defining_opaque_types_and_generators: defining_scope }
+            | TypingMode::PostTypeckThroughBorrowck { defining_opaque_types: defining_scope } => {
+                defining_scope
+            }
+            TypingMode::ErasedNotCoherence(MayBeErased) => {
+                // We don't know which types we're able to look into.
+                if def_id.as_local().is_some() {
+                    match self.opaque_accesses.rerun_always(RerunReason::AutoTraitLeakage)? {}
+                }
+                Default::default()
+            }
+            TypingMode::PostBorrowck { .. }
+            | TypingMode::Reflection
+            | TypingMode::PostAnalysis
+            | TypingMode::Codegen => Default::default(),
+        };
+        let trait_def_id = goal.predicate.def_id();
+        let Some(clauses) = cx.coroutine_auto_trait_clauses(def_id, trait_def_id, defining_scope)
+        else {
+            return Ok(None);
+        };
+
+        let source = CandidateSource::BuiltinImpl(BuiltinImplSource::Misc);
+        let result = self.probe_trait_candidate(source).enter(|ecx| {
+            let goals = clauses
+                .iter_instantiated(cx, args)
+                .map(Unnormalized::skip_norm_wip)
+                .map(|clause| goal.with(cx, clause));
+            ecx.add_goals(GoalSource::ImplWhereBound, goals)?;
+            ecx.evaluate_added_goals_and_make_canonical_response(Certainty::Yes)
+        });
+        match result {
+            Ok(candidate)
+                if has_no_inference_or_external_constraints(candidate.result)
+                    && candidate.result.value.certainty == Certainty::Yes =>
+            {
+                Ok(Some(candidate))
+            }
+            Ok(_) | Err(NoSolutionOrRerunNonErased::NoSolution(NoSolution)) => Ok(None),
+            Err(NoSolutionOrRerunNonErased::RerunNonErased(e)) => Err(e),
+        }
     }
 
     fn try_stall_coroutine(

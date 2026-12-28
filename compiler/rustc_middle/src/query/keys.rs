@@ -199,6 +199,12 @@ impl QueryKey for (DefId, DefId) {
     }
 }
 
+impl<'tcx> QueryKey for (DefId, DefId, &'tcx ty::List<LocalDefId>) {
+    fn default_span(&self, tcx: TyCtxt<'_>) -> Span {
+        self.0.default_span(tcx)
+    }
+}
+
 impl QueryKey for (DefId, Ident) {
     fn default_span(&self, tcx: TyCtxt<'_>) -> Span {
         tcx.def_span(self.0)
@@ -285,6 +291,12 @@ impl<'tcx> QueryKey for Ty<'tcx> {
 }
 
 impl<'tcx> QueryKey for (Ty<'tcx>, Ty<'tcx>) {
+    fn default_span(&self, _: TyCtxt<'_>) -> Span {
+        DUMMY_SP
+    }
+}
+
+impl<'tcx> QueryKey for ty::Clause<'tcx> {
     fn default_span(&self, _: TyCtxt<'_>) -> Span {
         DUMMY_SP
     }

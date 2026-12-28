@@ -1,0 +1,10 @@
+error: higher-ranked lifetime error
+  --> $DIR/lifetime-dependent.rs:24:5
+   |
+LL |     is_send(hold(&x));
+   |     ^^^^^^^^^^^^^^^^^
+   |
+   = note: could not prove `impl Future<Output = ()>: Send`
+
+error: aborting due to 1 previous error
+

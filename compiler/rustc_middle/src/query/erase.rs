@@ -149,6 +149,10 @@ impl<T> Erasable for Option<&'_ T> {
     type Storage = [u8; size_of::<Option<&'_ ()>>()];
 }
 
+impl<H, T> Erasable for Option<&'_ ty::RawList<H, T>> {
+    type Storage = [u8; size_of::<Option<&'_ ty::RawList<(), ()>>>()];
+}
+
 impl<T: Erasable> Erasable for ty::EarlyBinder<'_, T> {
     type Storage = T::Storage;
 }
